@@ -1,87 +1,89 @@
 #!/usr/bin/env python3
-"""
-parse_auth_log.py
-Simple auth.log parser for SOC triage (failed/accepted/sudo/invalid user).
-Usage: python parse_auth_log.py path/to/auth.log
-Outputs a short report to artifacts/sample_report.txt
-"""
-
-import sys
+"""Analyze Linux SSH authentication logs; no external dependencies."""
+import argparse
 import re
-from collections import defaultdict, Counter
-from datetime import datetime
-from dateutil import parser as dtparser
-import os
+from collections import Counter, defaultdict, deque
+from datetime import datetime, timedelta
+from pathlib import Path
+import ipaddress
 
-LOG_PATTERNS = {
-    "failed": re.compile(r'Failed password for (invalid user )?(?P<user>\S+) from (?P<ip>\S+)'),
-    "accepted": re.compile(r'Accepted password for (?P<user>\S+) from (?P<ip>\S+)'),
-    "invalid_user": re.compile(r'Invalid user (?P<user>\S+) from (?P<ip>\S+)'),
-    "sudo": re.compile(r'sudo: (?P<user>\S+):'),
+PATTERNS = {
+    'failed': re.compile(r'Failed password for (?:invalid user )?(?P<user>\S+) from (?P<ip>\S+)'),
+    'accepted': re.compile(r'Accepted (?:password|publickey) for (?P<user>\S+) from (?P<ip>\S+)'),
+    'invalid_user': re.compile(r'Invalid user (?P<user>\S+) from (?P<ip>\S+)', re.I),
+    'sudo': re.compile(r'sudo:\s*(?P<user>[^\s:]+)\s*:'),
 }
+STAMP = re.compile(r'^([A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})')
 
-def parse_file(path):
-    stats = {
-        "failed": defaultdict(list),
-        "accepted": defaultdict(list),
-        "invalid_user": defaultdict(list),
-        "sudo": defaultdict(list),
-    }
-    with open(path, "r", errors="ignore") as f:
-        for line in f:
-            for k, pat in LOG_PATTERNS.items():
-                m = pat.search(line)
-                if m:
-                    ip = m.groupdict().get("ip", "<local>")
-                    user = m.groupdict().get("user", "unknown")
-                    stats[k][ip].append({"line": line.strip(), "user": user})
-    return stats
+def parse(lines, year):
+    events, skipped = [], 0
+    for line in lines:
+        for kind, pattern in PATTERNS.items():
+            match = pattern.search(line)
+            if not match:
+                continue
+            stamp = STAMP.match(line)
+            try:
+                if not stamp:
+                    raise ValueError('missing timestamp')
+                when = datetime.strptime(f'{year} {stamp.group(1)}', '%Y %b %d %H:%M:%S')
+                ip = match.groupdict().get('ip')
+                if ip:
+                    ip = str(ipaddress.ip_address(ip))
+            except ValueError:
+                skipped += 1
+                break
+            events.append((when, kind, match['user'], ip))
+            break
+    return sorted(events), skipped
 
-def build_report(stats, outpath, brute_threshold=5):
-    lines = []
-    lines.append("SOC-Log-Toolkit Report")
-    lines.append(f"Generated: {datetime.utcnow().isoformat()}Z\n")
-    # Failed attempts
-    lines.append("1) Failed password attempts (top sources):")
-    failed_counts = {ip: len(v) for ip, v in stats["failed"].items()}
-    for ip, cnt in sorted(failed_counts.items(), key=lambda x: x[1], reverse=True)[:20]:
-        lines.append(f"- {ip}: {cnt} failed attempts")
-    # Brute force detection
-    lines.append("\n2) Potential brute-force detections (threshold > {}):".format(brute_threshold))
-    for ip, cnt in sorted(failed_counts.items(), key=lambda x: x[1], reverse=True):
-        if cnt > brute_threshold:
-            lines.append(f"- {ip}: {cnt} failed attempts -> recommended: block temporarily, further investigation")
-    # Accepted
-    lines.append("\n3) Accepted logins (top sources):")
-    accepted_counts = {ip: len(v) for ip, v in stats["accepted"].items()}
-    for ip, cnt in sorted(accepted_counts.items(), key=lambda x: x[1], reverse=True)[:20]:
-        lines.append(f"- {ip}: {cnt} accepted logins")
-    # Invalid users
-    lines.append("\n4) Invalid user attempts:")
-    inv_counts = {ip: len(v) for ip, v in stats["invalid_user"].items()}
-    for ip, cnt in sorted(inv_counts.items(), key=lambda x: x[1], reverse=True)[:20]:
-        lines.append(f"- {ip}: {cnt} invalid user attempts")
-    # Sudo usage
-    lines.append("\n5) Sudo events (top sources/users):")
-    sudo_users = Counter()
-    for ip, arr in stats["sudo"].items():
-        for e in arr:
-            sudo_users[e["user"]] += 1
-    for user, cnt in sudo_users.most_common(20):
-        lines.append(f"- {user}: {cnt} sudo lines")
-    # Save
-    os.makedirs(os.path.dirname(outpath), exist_ok=True)
-    with open(outpath, "w") as f:
-        f.write("\n".join(lines))
-    print(f"Report written to {outpath}")
+def detect(events, threshold=5, window_seconds=300):
+    """Return first threshold crossing per source (inclusive threshold/window)."""
+    queues, alerts = defaultdict(deque), {}
+    span = timedelta(seconds=window_seconds)
+    for when, kind, user, ip in events:
+        if kind != 'failed':
+            continue
+        queue = queues[ip]
+        while queue and when - queue[0][0] > span:
+            queue.popleft()
+        queue.append((when, user))
+        if len(queue) >= threshold and ip not in alerts:
+            alerts[ip] = (queue[0][0], when, len(queue), sorted({u for _, u in queue}))
+    return alerts
+
+def report(events, skipped, threshold, window_seconds):
+    lines = ['SOC Log Toolkit — authentication triage', f'Parsed events: {len(events)}; malformed matched lines: {skipped}', f'Rule: >= {threshold} failed passwords from one IP within {window_seconds} seconds.', '']
+    for kind in PATTERNS:
+        lines.append(f'{kind}:')
+        counts = Counter(ip if ip else user for _, k, user, ip in events if k == kind)
+        lines.extend(f'  {key}: {count}' for key, count in counts.most_common())
+        if not counts:
+            lines.append('  None')
+    lines.append('\nPotential brute-force activity (first crossing per IP):')
+    alerts = detect(events, threshold, window_seconds)
+    for ip, (start, end, count, users) in sorted(alerts.items()):
+        lines.append(f'  {ip}: {count} failed attempts, {start.isoformat()} to {end.isoformat()}, users: {", ".join(users)}')
+    if not alerts:
+        lines.append('  None')
+    lines.append('\nAlerts are heuristics, not proof of compromise. Correlate with accepted logins and investigate before remediation.')
+    return '\n'.join(lines) + '\n'
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python parse_auth_log.py path/to/auth.log")
-        sys.exit(1)
-    path = sys.argv[1]
-    stats = parse_file(path)
-    build_report(stats, "artifacts/sample_report.txt")
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('log', type=Path)
+    p.add_argument('--year', type=int, required=True, help='Year of the syslog records (assumes one calendar year)')
+    p.add_argument('--threshold', type=int, default=5)
+    p.add_argument('--window-seconds', type=int, default=300)
+    p.add_argument('--output', type=Path, default=Path('artifacts/sample_report.txt'))
+    a = p.parse_args()
+    if a.threshold < 1 or a.window_seconds < 1 or not 1 <= a.year <= 9999:
+        p.error('threshold and window must be positive; year must be valid')
+    with a.log.open(encoding='utf-8', errors='replace') as f:
+        events, skipped = parse(f, a.year)
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    a.output.write_text(report(events, skipped, a.threshold, a.window_seconds), encoding='utf-8')
+    print(f'Report written to {a.output}')
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

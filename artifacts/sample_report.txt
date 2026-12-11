@@ -1,15 +1,17 @@
-SOC-Log-Toolkit Report
-Generated: 2025-11-17T19:50:24.820079Z
+SOC Log Toolkit — authentication triage
+Parsed events: 8; malformed matched lines: 0
+Rule: >= 5 failed passwords from one IP within 300 seconds.
 
-1) Failed password attempts (top sources):
-- 198.51.100.23: 3 failed attempts
+failed:
+  198.51.100.23: 5
+accepted:
+  203.0.113.12: 1
+invalid_user:
+  192.0.2.45: 1
+sudo:
+  alice: 1
 
-2) Potential brute-force detections (threshold > 5):
+Potential brute-force activity (first crossing per IP):
+  198.51.100.23: 5 failed attempts, 2025-11-17T19:00:01 to 2025-11-17T19:01:00, users: admin, root, test
 
-3) Accepted logins (top sources):
-- 203.0.113.12: 1 accepted logins
-
-4) Invalid user attempts:
-- 192.0.2.45: 1 invalid user attempts
-
-5) Sudo events (top sources/users):
+Alerts are heuristics, not proof of compromise. Correlate with accepted logins and investigate before remediation.

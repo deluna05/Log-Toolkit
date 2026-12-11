@@ -1,87 +1,27 @@
-#!/usr/bin/env python3
-"""
-parse_auth_log.py
-Simple auth.log parser for SOC triage (failed/accepted/sudo/invalid user).
-Usage: python parse_auth_log.py path/to/auth.log
-Outputs a short report to artifacts/sample_report.txt
-"""
+# SOC Log Toolkit
 
-import sys
-import re
-from collections import defaultdict, Counter
-from datetime import datetime
-from dateutil import parser as dtparser
-import os
+A lightweight Python CLI for educational SOC triage of Linux authentication logs. Original project: November 2025; proposed maintenance update: December 2026.
 
-LOG_PATTERNS = {
-    "failed": re.compile(r'Failed password for (invalid user )?(?P<user>\S+) from (?P<ip>\S+)'),
-    "accepted": re.compile(r'Accepted password for (?P<user>\S+) from (?P<ip>\S+)'),
-    "invalid_user": re.compile(r'Invalid user (?P<user>\S+) from (?P<ip>\S+)'),
-    "sudo": re.compile(r'sudo: (?P<user>\S+):'),
-}
+## Features
 
-def parse_file(path):
-    stats = {
-        "failed": defaultdict(list),
-        "accepted": defaultdict(list),
-        "invalid_user": defaultdict(list),
-        "sudo": defaultdict(list),
-    }
-    with open(path, "r", errors="ignore") as f:
-        for line in f:
-            for k, pat in LOG_PATTERNS.items():
-                m = pat.search(line)
-                if m:
-                    ip = m.groupdict().get("ip", "<local>")
-                    user = m.groupdict().get("user", "unknown")
-                    stats[k][ip].append({"line": line.strip(), "user": user})
-    return stats
+- Parse failed passwords, accepted password/public-key logins, invalid-user records, and sudo events.
+- Aggregate events by source IP (or user for local sudo events).
+- Flag the first occurrence of a configurable number of failed passwords within a rolling time window per IP.
+- Export a plain-text triage report. No external dependencies or network calls.
 
-def build_report(stats, outpath, brute_threshold=5):
-    lines = []
-    lines.append("SOC-Log-Toolkit Report")
-    lines.append(f"Generated: {datetime.utcnow().isoformat()}Z\n")
-    # Failed attempts
-    lines.append("1) Failed password attempts (top sources):")
-    failed_counts = {ip: len(v) for ip, v in stats["failed"].items()}
-    for ip, cnt in sorted(failed_counts.items(), key=lambda x: x[1], reverse=True)[:20]:
-        lines.append(f"- {ip}: {cnt} failed attempts")
-    # Brute force detection
-    lines.append("\n2) Potential brute-force detections (threshold > {}):".format(brute_threshold))
-    for ip, cnt in sorted(failed_counts.items(), key=lambda x: x[1], reverse=True):
-        if cnt > brute_threshold:
-            lines.append(f"- {ip}: {cnt} failed attempts -> recommended: block temporarily, further investigation")
-    # Accepted
-    lines.append("\n3) Accepted logins (top sources):")
-    accepted_counts = {ip: len(v) for ip, v in stats["accepted"].items()}
-    for ip, cnt in sorted(accepted_counts.items(), key=lambda x: x[1], reverse=True)[:20]:
-        lines.append(f"- {ip}: {cnt} accepted logins")
-    # Invalid users
-    lines.append("\n4) Invalid user attempts:")
-    inv_counts = {ip: len(v) for ip, v in stats["invalid_user"].items()}
-    for ip, cnt in sorted(inv_counts.items(), key=lambda x: x[1], reverse=True)[:20]:
-        lines.append(f"- {ip}: {cnt} invalid user attempts")
-    # Sudo usage
-    lines.append("\n5) Sudo events (top sources/users):")
-    sudo_users = Counter()
-    for ip, arr in stats["sudo"].items():
-        for e in arr:
-            sudo_users[e["user"]] += 1
-    for user, cnt in sudo_users.most_common(20):
-        lines.append(f"- {user}: {cnt} sudo lines")
-    # Save
-    os.makedirs(os.path.dirname(outpath), exist_ok=True)
-    with open(outpath, "w") as f:
-        f.write("\n".join(lines))
-    print(f"Report written to {outpath}")
+## Run (Python 3.9+)
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: python parse_auth_log.py path/to/auth.log")
-        sys.exit(1)
-    path = sys.argv[1]
-    stats = parse_file(path)
-    build_report(stats, "artifacts/sample_report.txt")
+```bash
+python3 parse_auth_log.py sample_logs/auth.log.sample --year 2025 --threshold 5 --window-seconds 300
+python3 -m unittest discover -s tests -v
+```
 
-if __name__ == "__main__":
-    main()
+The included sample is synthetic and uses documentation-only IP addresses. The expected alert is 198.51.100.23, with five failures in 59 seconds. Output is saved to `artifacts/sample_report.txt` by default.
+
+## Limitations
+
+This is an offline educational utility, not a production IDS. It supports classic English syslog timestamps within a single calendar year; the year is supplied explicitly. It does not handle year rollover, journal exports, all SSH message variants, distributed attacks, or automatic remediation. Threshold alerts indicate suspicious activity, not a confirmed attack. Review the accompanying playbook before taking action.
+
+## Maintenance update
+
+The December 2026 revision adds rolling-window detection, correct sudo parsing, IPv4/IPv6 validation, CLI options and unit tests. The sample data is synthetic; it is not evidence of a real incident.

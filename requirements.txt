@@ -1,1 +1,1 @@
-python-dateutil
+# No third-party dependencies.

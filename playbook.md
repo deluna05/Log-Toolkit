@@ -1,21 +1,7 @@
-# SOC Triage Playbook — Linux auth.log (short version)
+# SOC triage playbook
 
-## 1) Initial checks
-- Identify event type (Failed / Accepted / Invalid user / sudo).
-- Extract source IP, user, timestamp.
-
-## 2) Triage logic
-- If `Failed password` from same IP > 5 within 5 minutes → mark as **possible brute-force**.
-- If `Accepted password` from external IP → check whether account is expected (service account?).
-- If `Invalid user` → suspicious (automated scanning) — block or monitor.
-- `sudo` by unusual user or at odd hours → investigate.
-
-## 3) Enrichment
-- GeoIP lookup of IP
-- Check recent alerts in SIEM for same IP
-- Reverse DNS, WHOIS, passive DNS (if available)
-
-## 4) Suggested actions
-- If brute-force: rate-limit or block IP with firewall, create detection rule.
-- If suspicious accepted login: reset credentials if needed, follow incident response.
-- Document all findings in a short report: what, when, who, suggested next steps.
+1. Confirm the log source, time range, year and relevant account/IP.
+2. Review failed logins grouped by source; default rule: at least five within 300 seconds.
+3. Correlate with accepted logins, invalid-user events, authorized administrative activity and other telemetry. A threshold crossing is not proof of compromise.
+4. If warranted, escalate according to the organization's incident response policy. Do not automatically block an address based on this report alone.
+5. Record the evidence, limitations, decision and next steps.
